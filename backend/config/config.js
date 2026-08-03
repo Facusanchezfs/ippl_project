@@ -27,6 +27,8 @@ module.exports = {
 		port: process.env.DB_PORT || 3306,
 		dialect: 'mysql',
 		logging: false,
+		seederStorage: 'sequelize',
+		seederStorageTableName: 'SequelizeData',
 	},
 	test: {
 		username: process.env.DB_USER || 'root',
@@ -36,6 +38,8 @@ module.exports = {
 		port: process.env.DB_PORT || 3306,
 		dialect: 'mysql',
 		logging: false,
+		seederStorage: 'sequelize',
+		seederStorageTableName: 'SequelizeData',
 	},
 	production: {
 		username: process.env.NODE_ENV === 'production' 
@@ -53,5 +57,7 @@ module.exports = {
 		port: process.env.DB_PORT_PROD || 3306,
 		dialect: 'mysql',
 		logging: false,
+		seederStorage: 'sequelize',
+		seederStorageTableName: 'SequelizeData',
 	},
 };
