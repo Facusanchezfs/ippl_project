@@ -441,13 +441,12 @@ const PsychologistDashboard = () => {
                       {patient.audioNote ? (
                         <div className="flex items-center">
                           <audio
+                            key={patient.audioNote}
                             controls
+                            src={patient.audioNote}
                             className="min-w-[300px] max-w-full h-10"
                             controlsList="nodownload"
                           >
-                            <source src={patient.audioNote} type="audio/webm" />
-                            <source src={patient.audioNote} type="audio/ogg" />
-                            <source src={patient.audioNote} type="audio/mpeg" />
                             Tu navegador no soporta el elemento de audio.
                           </audio>
                         </div>

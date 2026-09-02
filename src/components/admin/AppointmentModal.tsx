@@ -212,7 +212,10 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
           </div>
 
           <div>
-            <AudioRecorder onRecordingComplete={handleAudioRecordingComplete} />
+            <AudioRecorder
+              onRecordingComplete={handleAudioRecordingComplete}
+              onDelete={() => setFormData(prev => ({ ...prev, audioNote: '' }))}
+            />
             {formData.audioNote && (
               <audio
                 src={formData.audioNote}

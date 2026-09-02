@@ -15,6 +15,7 @@ import frequencyRequestService, {
 import appointmentsService from '../../services/appointments.service';
 import recurringAppointmentsService from '../../services/recurringAppointments.service';
 import AudioRecorder from '../AudioRecorder';
+import { toUploadPath } from '../../utils/uploads';
 
 interface Professional {
   id: string;
@@ -219,35 +220,41 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
       }
     }
 
+    // The backend applies mutual exclusivity to partial payloads (one note arriving
+    // nulls the other), so both notes travel together as soon as either is edited,
+    // and neither is sent when nothing was touched (the backend then preserves the
+    // last derivation's notes). The audio always travels as a relative path: sending
+    // the host-prefixed URL persisted it that way, and the next read prefixed it
+    // again, leaving it unusable.
     const trimmedTextNote = textNote.trim();
-    if (trimmedTextNote !== (patient.textNote || '')) {
-      payload.textNote = trimmedTextNote || null;
-    }
+    const textNoteChanged = trimmedTextNote !== (patient.textNote || '');
+    const audioRemoved = !hasExistingAudioNote && !!patient.audioNote;
 
-    // Manejar nota de audio
-    if (audioBlob) {
-      if (audioBlob.size === 0) {
-        toast.error('El audio grabado está vacío. Por favor, graba nuevamente.');
-        return;
+    if (textNoteChanged || audioBlob || audioRemoved) {
+      let nextAudioNote: string | null = toUploadPath(patient.audioNote) ?? null;
+
+      if (audioBlob) {
+        if (audioBlob.size === 0) {
+          toast.error('El audio grabado está vacío. Por favor, graba nuevamente.');
+          return;
+        }
+        try {
+          const audioFile = new File([audioBlob], 'note.webm', {
+            type: 'audio/webm',
+          });
+          nextAudioNote = await patientsService.uploadAudio(audioFile);
+        } catch (error: any) {
+          console.error('Error al subir el audio:', error);
+          const errorMessage = error?.message || 'Error al subir el audio';
+          toast.error(errorMessage);
+          return;
+        }
+      } else if (audioRemoved) {
+        nextAudioNote = null;
       }
-      try {
-        const audioFile = new File([audioBlob], 'note.webm', {
-          type: 'audio/webm',
-        });
-        const audioNoteUrl = await patientsService.uploadAudio(audioFile);
-        payload.audioNote = audioNoteUrl;
-      } catch (error: any) {
-        console.error('Error al subir el audio:', error);
-        const errorMessage = error?.message || 'Error al subir el audio';
-        toast.error(errorMessage);
-        return;
-      }
-    } else if (patient.audioNote && hasExistingAudioNote) {
-      // Preservar audio existente si no se grabó uno nuevo
-      payload.audioNote = patient.audioNote;
-    } else if (!hasExistingAudioNote && patient.audioNote) {
-      // Si se indicó eliminar el audio existente
-      payload.audioNote = null;
+
+      payload.textNote = trimmedTextNote || null;
+      payload.audioNote = nextAudioNote;
     }
 
     // Si no hay cambios, no llamar a la API
@@ -579,6 +586,10 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
                 existingAudioUrl={patient.audioNote || undefined}
                 onRecordingComplete={(blob) => {
                   setAudioBlob(blob);
+                  setHasExistingAudioNote(false);
+                }}
+                onDelete={() => {
+                  setAudioBlob(null);
                   setHasExistingAudioNote(false);
                 }}
               />
@@ -2066,6 +2077,9 @@ const NewPatientModal: React.FC<NewPatientModalProps> = ({
               showLabel={false}
               onRecordingComplete={(blob) => {
                 setAudioBlob(blob);
+              }}
+              onDelete={() => {
+                setAudioBlob(null);
               }}
             />
           </div>

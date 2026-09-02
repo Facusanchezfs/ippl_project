@@ -4,12 +4,15 @@ import toast from 'react-hot-toast';
 
 interface AudioRecorderProps {
   onRecordingComplete: (blob: Blob) => void;
+  /** Called when the user discards the audio, so the parent can drop it too. */
+  onDelete?: () => void;
   showLabel?: boolean;
   existingAudioUrl?: string;
 }
 
-const AudioRecorder: React.FC<AudioRecorderProps> = ({ 
+const AudioRecorder: React.FC<AudioRecorderProps> = ({
   onRecordingComplete,
+  onDelete,
   showLabel = true,
   existingAudioUrl = null
 }) => {
@@ -83,7 +86,9 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
 
   const deleteRecording = () => {
     if (audioUrl) {
-      URL.revokeObjectURL(audioUrl);
+      if (audioUrl !== existingAudioUrl) {
+        URL.revokeObjectURL(audioUrl);
+      }
       setAudioUrl(null);
     }
     if (streamRef.current) {
@@ -91,6 +96,7 @@ const AudioRecorder: React.FC<AudioRecorderProps> = ({
       streamRef.current = null;
     }
     chunksRef.current = [];
+    onDelete?.();
   };
 
   return (

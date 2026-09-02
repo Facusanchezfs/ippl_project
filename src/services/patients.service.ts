@@ -1,8 +1,7 @@
 import api from '../config/api';
 import { Patient } from '../types/Patient';
 import frequencyRequestService, { CreateFrequencyRequestDTO } from './frequencyRequest.service';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
+import { resolveUploadUrl } from '../utils/uploads';
 
 
 export interface CreatePatientDTO {
@@ -34,7 +33,7 @@ const patientsService = {
       const patientsArray = Array.isArray(patients) ? patients : [];
       return patientsArray.map((patient: Patient) => ({
         ...patient,
-        audioNote: patient.audioNote ? `${API_URL}${patient.audioNote}` : undefined
+        audioNote: resolveUploadUrl(patient.audioNote)
       }));
     } catch (error) {
       console.error('Error fetching patients:', error);
@@ -49,7 +48,7 @@ const patientsService = {
       const patientsArray = Array.isArray(patients) ? patients : [];
       return patientsArray.map((patient: Patient) => ({
         ...patient,
-        audioNote: patient.audioNote ? `${API_URL}${patient.audioNote}` : undefined
+        audioNote: resolveUploadUrl(patient.audioNote)
       }));
     } catch (error) {
       console.error('Error fetching professional patients:', error);
@@ -136,7 +135,10 @@ const patientsService = {
   updatePatient: async (id: string, patientData: any): Promise<any> => {
     try {
       const response = await api.put(`/patients/${id}/assign`, patientData);
-      return response.data?.data || response.data || patientData;
+      const updated = response.data?.data || response.data || patientData;
+      // Same shape as getAllPatients: callers storing this in state must get the
+      // resolved audio URL, not the raw path the backend returns.
+      return { ...updated, audioNote: resolveUploadUrl(updated.audioNote) };
     } catch (error) {
       console.error('Error al actualizar paciente:', error);
       throw error;

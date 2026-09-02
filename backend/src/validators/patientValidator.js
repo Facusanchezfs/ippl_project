@@ -29,7 +29,8 @@ const assignPatientSchema = Joi.object({
     status: Joi.string().valid('active', 'pending', 'inactive').optional(),
     assignedAt: Joi.date().allow(null).optional(),
     textNote: Joi.string().allow(null, '').optional(),
-    audioNote: Joi.string().allow(null, '').optional(),
+    // Column is VARCHAR(255); the controller normalizes it to a relative path.
+    audioNote: Joi.string().max(255).allow(null, '').optional(),
     sessionFrequency: Joi.string()
       .valid('weekly', 'biweekly', 'monthly', 'twice_weekly')
       .allow(null, '')

@@ -8,6 +8,7 @@ const {
   applyProfessionalBalanceForTransition,
 } = require('../services/appointmentFinancialEffectsService');
 const { getArgentinaCivilDateString, getArgentinaTimeHHMM } = require('../utils/civilDateUtils');
+const { normalizeUploadPath } = require('../utils/uploadPathUtils');
 
 function toMinutes(hhmm) {
   const [h, m] = String(hhmm || '').split(':').map((x) => parseInt(x, 10));
@@ -335,10 +336,7 @@ const createAppointment = async (req, res) => {
       return sendError(res, 400, 'El horario seleccionado no está disponible');
     }
 
-    const safeAudio =
-      audioNote && typeof audioNote === 'string' && audioNote.startsWith('/uploads/')
-        ? audioNote
-        : null;
+    const safeAudio = normalizeUploadPath(audioNote);
 
     const sessionCostNum = toAmount(sessionCost);
     const paymentAmountNum = 0;
@@ -424,9 +422,7 @@ const updateAppointment = async (req, res) => {
     }
 
     if (updates.audioNote !== undefined) {
-      const v = updates.audioNote;
-      updates.audioNote =
-        v && typeof v === 'string' && v.startsWith('/uploads/') ? v : null;
+      updates.audioNote = normalizeUploadPath(updates.audioNote);
     }
 
     const newDate  = updates.date ?? appt.date;

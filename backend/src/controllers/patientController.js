@@ -6,6 +6,7 @@ const { createActivity } = require('./activityController');
 const logger = require('../utils/logger');
 const { sendSuccess, sendError } = require('../utils/response');
 const { getArgentinaCivilDateString } = require('../utils/civilDateUtils');
+const { normalizeUploadPath } = require('../utils/uploadPathUtils');
 const { reassignPatientProfessional } = require('../services/reassignProfessionalService');
 
 async function getAllPatients(req, res) {
@@ -341,6 +342,11 @@ async function assignPatient(req, res) {
       finalTextNote = lastDerivation?.textNote ?? null;
       finalAudioNote = lastDerivation?.audioNote ?? null;
     }
+
+    // The audio note is always stored as a relative path. The frontend prefixes the
+    // API host when reading and may send that value back on save; persisting it
+    // prefixed makes the next read prefix it again, yielding an unusable URL.
+    finalAudioNote = normalizeUploadPath(finalAudioNote);
 
     const derivation = await Derivation.create({
       patientId: patient.id,
