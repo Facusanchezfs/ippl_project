@@ -13,7 +13,12 @@ import frequencyRequestService, {
   FrequencyApproveSchedulePayload,
 } from '../../services/frequencyRequest.service';
 import appointmentsService from '../../services/appointments.service';
-import recurringAppointmentsService from '../../services/recurringAppointments.service';
+import recurringAppointmentsService, {
+  formatYmdEs,
+  getArgentinaTodayYmd,
+  getSamePeriodConflict,
+  SamePeriodConflict,
+} from '../../services/recurringAppointments.service';
 import AudioRecorder from '../AudioRecorder';
 import { toUploadPath } from '../../utils/uploads';
 
@@ -54,6 +59,8 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
   // Estado de agenda recurrente
   const [scheduleLoading, setScheduleLoading] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  // 409 SAME_PERIOD_SESSION: la nueva fecha cae en el mismo período que otra sesión.
+  const [samePeriodConflict, setSamePeriodConflict] = useState<SamePeriodConflict | null>(null);
   const [isScheduleEditing, setIsScheduleEditing] = useState(false);
   const [scheduleRecurringId, setScheduleRecurringId] = useState<string | null>(null);
   const [scheduleGroupId, setScheduleGroupId] = useState<string | null>(null);
@@ -96,6 +103,7 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
       if (!isOpen) return;
       setScheduleLoading(true);
       setScheduleError(null);
+      setSamePeriodConflict(null);
       try {
         const data =
           await recurringAppointmentsService.getPatientRecurringScheduleAdmin(
@@ -274,7 +282,16 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
     }
   };
 
-  const handleSaveSchedule = async () => {
+  /**
+   * @param options.allowSamePeriod confirma guardar aunque haya otra sesión en el mismo período
+   * @param options.nextDateOverride usa esta fecha en lugar de la del formulario (fecha sugerida)
+   */
+  const handleSaveSchedule = async (
+    options: { allowSamePeriod?: boolean; nextDateOverride?: string } = {}
+  ) => {
+    const allowSamePeriod = options.allowSamePeriod === true;
+    setSamePeriodConflict(null);
+
     if (scheduleBlockedForInactive) {
       toast.error(
         'No se puede guardar la agenda mientras el paciente está inactivo. Activá al paciente y guardá los datos primero.'
@@ -326,6 +343,7 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
                 duration: entry.duration,
                 sessionCost: Number(entry.sessionCost),
               })),
+              allowSamePeriod,
             }
           );
         } else {
@@ -348,6 +366,12 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
         setIsScheduleEditing(false);
         await onScheduleUpdated();
       } catch (error: any) {
+        const conflict = getSamePeriodConflict(error);
+        if (conflict) {
+          setScheduleError(null);
+          setSamePeriodConflict(conflict);
+          return;
+        }
         console.error('Error al actualizar agenda recurrente (grupo):', error);
         setScheduleError(
           error?.response?.data?.message ??
@@ -374,13 +398,16 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
       return;
     }
 
-    if (!scheduleSingle.nextDate) {
+    const nextDate = options.nextDateOverride || scheduleSingle.nextDate;
+
+    if (!nextDate) {
       setScheduleError('Debes especificar la fecha de la próxima cita.');
       return;
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    if (scheduleSingle.nextDate < todayStr) {
+    // Fecha civil de Argentina (antes se usaba UTC: después de las 21 h "hoy" era mañana).
+    const todayStr = getArgentinaTodayYmd();
+    if (nextDate < todayStr) {
       setScheduleError(
         'La fecha de la próxima cita no puede estar en el pasado.'
       );
@@ -402,7 +429,7 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
           {
             frequency: (scheduleFrequency ||
               'weekly') as 'weekly' | 'biweekly' | 'monthly',
-            nextDate: scheduleSingle.nextDate,
+            nextDate,
             startTime: scheduleSingle.startTime,
             duration: scheduleSingle.duration,
             sessionCost: Number(scheduleSingle.sessionCost),
@@ -415,17 +442,27 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
           {
             frequency: (scheduleFrequency ||
               'weekly') as 'weekly' | 'biweekly' | 'monthly',
-            nextDate: scheduleSingle.nextDate,
+            nextDate,
             startTime: scheduleSingle.startTime,
             duration: scheduleSingle.duration,
             sessionCost: Number(scheduleSingle.sessionCost),
+            allowSamePeriod,
           }
         );
       }
 
+      if (options.nextDateOverride) {
+        setScheduleSingle((prev) => ({ ...prev, nextDate }));
+      }
       setIsScheduleEditing(false);
       await onScheduleUpdated();
     } catch (error: any) {
+      const conflict = getSamePeriodConflict(error);
+      if (conflict) {
+        setScheduleError(null);
+        setSamePeriodConflict(conflict);
+        return;
+      }
       console.error('Error al actualizar agenda recurrente:', error);
       setScheduleError(
         error?.response?.data?.message ??
@@ -643,6 +680,7 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
                   }
                   setIsScheduleEditing(true);
                   setScheduleError(null);
+                  setSamePeriodConflict(null);
                 }}
                 className={`text-xs font-medium ${
                   scheduleBlockedForInactive
@@ -661,6 +699,44 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
 
           {scheduleError && !scheduleLoading && (
             <p className="text-sm text-red-600 mb-2">{scheduleError}</p>
+          )}
+
+          {samePeriodConflict && !scheduleLoading && (
+            <div className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <p className="font-medium">Dos sesiones en el mismo período</p>
+              <p className="mt-1">{samePeriodConflict.message}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {scheduleMode !== 'group' &&
+                  scheduleFrequency !== 'twice_weekly' &&
+                  samePeriodConflict.suggestedNextDate && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSaveSchedule({
+                          nextDateOverride: samePeriodConflict.suggestedNextDate,
+                        })
+                      }
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700"
+                    >
+                      Empezar el {formatYmdEs(samePeriodConflict.suggestedNextDate)}
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => void handleSaveSchedule({ allowSamePeriod: true })}
+                  className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-400 rounded-md hover:bg-amber-100"
+                >
+                  Agendar igual el {formatYmdEs(samePeriodConflict.requestedNextDate)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSamePeriodConflict(null)}
+                  className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50"
+                >
+                  Elegir otra fecha
+                </button>
+              </div>
+            </div>
           )}
 
           {scheduleBlockedForInactive && !scheduleLoading && (
@@ -1123,7 +1199,7 @@ const ViewDescriptionModal: React.FC<ViewDescriptionModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={handleSaveSchedule}
+                    onClick={() => void handleSaveSchedule()}
                     disabled={scheduleLoading || scheduleBlockedForInactive}
                     className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50"
                   >
@@ -2910,14 +2986,32 @@ const PatientManagement = () => {
   ) => {
     if (!selectedFrequencyRequest || !selectedPatient) return;
     try {
-      await recurringAppointmentsService.patchPatientRecurringScheduleAdmin(selectedPatient.id, {
-        recurringId: schedule.recurringId,
-        frequency: schedule.frequency,
-        nextDate: schedule.nextDate,
-        startTime: schedule.startTime,
-        duration: schedule.duration,
-        sessionCost: schedule.sessionCost,
-      });
+      const patchSchedule = (allowSamePeriod: boolean) =>
+        recurringAppointmentsService.patchPatientRecurringScheduleAdmin(selectedPatient.id, {
+          recurringId: schedule.recurringId,
+          frequency: schedule.frequency,
+          nextDate: schedule.nextDate,
+          startTime: schedule.startTime,
+          duration: schedule.duration,
+          sessionCost: schedule.sessionCost,
+          allowSamePeriod,
+        });
+      try {
+        await patchSchedule(false);
+      } catch (patchError: unknown) {
+        const conflict = getSamePeriodConflict(patchError);
+        if (!conflict) throw patchError;
+        const confirmed = window.confirm(
+          `${conflict.message}\n\n` +
+            `¿Agendar igual el ${formatYmdEs(conflict.requestedNextDate)}?\n` +
+            `(Si cancelás, elegí otra fecha; la sugerida es ${formatYmdEs(conflict.suggestedNextDate)}.)`
+        );
+        if (!confirmed) {
+          toast.error(`Elegí otra fecha (sugerida: ${formatYmdEs(conflict.suggestedNextDate)}).`);
+          throw patchError;
+        }
+        await patchSchedule(true);
+      }
       await frequencyRequestService.approveRequest(selectedFrequencyRequest.id, {
         recurrenceAlreadyApplied: true,
         adminResponse: '',

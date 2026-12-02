@@ -24,6 +24,7 @@
 
 const { Appointment, RecurringAppointment, Patient, sequelize } = require('../../models');
 const { Op } = require('sequelize');
+const { normalizeYmd, normalizeHHMM } = require('../services/recurrencePlanner');
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -146,6 +147,10 @@ async function main() {
           professionalId: profId,
           baseAppointmentId: baseAppointment.id,
           frequency: defaultFrequency,
+          // La plantilla sale de la misma cita elegida como base (la más reciente).
+          anchorDate: normalizeYmd(baseAppointment.date),
+          startTime: normalizeHHMM(baseAppointment.startTime),
+          endTime: normalizeHHMM(baseAppointment.endTime),
           active: true,
         },
         { transaction }

@@ -51,6 +51,8 @@ const adminUpdateRecurringAppointmentSchema = Joi.object({
       'number.min': 'sessionCost debe ser mayor o igual a 0',
       'any.required': 'sessionCost es requerido',
     }),
+    // Confirma agendar aunque ya haya una sesión en el mismo período (409 SAME_PERIOD_SESSION).
+    allowSamePeriod: Joi.boolean().optional(),
   }),
 });
 
@@ -94,6 +96,7 @@ const patientAdminPatchRecurringSchema = Joi.object({
       'number.min': 'sessionCost debe ser mayor o igual a 0',
       'any.required': 'sessionCost es requerido',
     }),
+    allowSamePeriod: Joi.boolean().optional(),
   }),
 });
 

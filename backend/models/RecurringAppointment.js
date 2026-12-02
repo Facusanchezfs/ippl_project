@@ -66,6 +66,23 @@ module.exports = (sequelize, DataTypes) => {
         allowNull: false,
       },
 
+      // Plantilla de la serie: las fechas son anchorDate ± k·intervalo.
+      // Es la única fuente de día/horario para el generador (no usar baseAppointment).
+      anchorDate: {
+        type: DataTypes.DATEONLY,
+        allowNull: true,
+      },
+
+      startTime: {
+        type: DataTypes.STRING(5),
+        allowNull: true,
+      },
+
+      endTime: {
+        type: DataTypes.STRING(5),
+        allowNull: true,
+      },
+
       active: {
         type: DataTypes.BOOLEAN,
         allowNull: false,

@@ -10,9 +10,18 @@ const { getArgentinaCivilDateString, getArgentinaTimeHHMM } = require('../utils/
 const {
   applyAdminRecurringScheduleUpdate,
   ScheduleApplyError,
-  baseAppointmentIsFutureScheduledTemplate,
 } = require('../services/adminRecurringScheduleApplyService');
-const { calculateNextDate, toYmd } = require('../services/recurringGenerationService');
+const {
+  resolveRecurrenceTemplate,
+  resolveLastKnownSessionCost,
+} = require('../services/recurrenceTemplateService');
+const {
+  normalizeYmd,
+  normalizeHHMM,
+  getFrequencyRule,
+  addDays,
+  planRecurrenceSlots,
+} = require('../services/recurrencePlanner');
 
 const MSG_INACTIVE_PATIENT_NO_RECURRING =
   'No se puede gestionar la agenda recurrente mientras el paciente está inactivo. Activa al paciente primero.';
@@ -52,13 +61,17 @@ const createRecurringAppointment = async (req, res) => {
         throw new Error('ACCESS_DENIED');
       }
 
-      // 3) Crear RecurringAppointment copiando datos de la cita base
+      // 3) Crear RecurringAppointment copiando datos de la cita base.
+      //    En el alta, la cita base ES la definición de la serie: de ella sale la plantilla.
       const created = await RecurringAppointment.create(
         {
           patientId: baseAppointment.patientId,
           professionalId: baseAppointment.professionalId,
           baseAppointmentId,
           frequency,
+          anchorDate: normalizeYmd(baseAppointment.date),
+          startTime: normalizeHHMM(baseAppointment.startTime),
+          endTime: normalizeHHMM(baseAppointment.endTime),
           active: true,
         },
         { transaction: t }
@@ -116,7 +129,7 @@ const createRecurringAppointment = async (req, res) => {
  */
 const updateRecurringAppointmentAdmin = async (req, res) => {
   const { id } = req.params;
-  const { frequency, nextDate, startTime, duration, sessionCost } = req.body;
+  const { frequency, nextDate, startTime, duration, sessionCost, allowSamePeriod } = req.body;
 
   const t = await sequelize.transaction();
   try {
@@ -128,6 +141,7 @@ const updateRecurringAppointmentAdmin = async (req, res) => {
       startTime,
       duration,
       sessionCost,
+      allowSamePeriod: allowSamePeriod === true,
     });
     await t.commit();
 
@@ -189,7 +203,7 @@ const updateRecurringAppointmentAdmin = async (req, res) => {
   } catch (error) {
     await t.rollback();
     if (error instanceof ScheduleApplyError) {
-      return sendError(res, error.status, error.message);
+      return sendError(res, error.status, error.message, error.details);
     }
     logger.error('[updateRecurringAppointmentAdmin] Error al actualizar recurrencia:', error);
     return sendError(res, 500, 'Error al actualizar configuración de recurrencia');
@@ -202,7 +216,8 @@ const updateRecurringAppointmentAdmin = async (req, res) => {
  */
 const updatePatientRecurringScheduleAdmin = async (req, res) => {
   const patientPk = req.params.id;
-  const { recurringId, frequency, nextDate, startTime, duration, sessionCost } = req.body;
+  const { recurringId, frequency, nextDate, startTime, duration, sessionCost, allowSamePeriod } =
+    req.body;
 
   const t = await sequelize.transaction();
   try {
@@ -242,6 +257,7 @@ const updatePatientRecurringScheduleAdmin = async (req, res) => {
       startTime,
       duration,
       sessionCost,
+      allowSamePeriod: allowSamePeriod === true,
     });
     await t.commit();
 
@@ -304,7 +320,7 @@ const updatePatientRecurringScheduleAdmin = async (req, res) => {
   } catch (error) {
     await t.rollback();
     if (error instanceof ScheduleApplyError) {
-      return sendError(res, error.status, error.message);
+      return sendError(res, error.status, error.message, error.details);
     }
     logger.error('[updatePatientRecurringScheduleAdmin]', error);
     return sendError(res, 500, 'Error al actualizar la agenda recurrente del paciente');
@@ -331,9 +347,9 @@ const getPatientRecurringScheduleAdmin = async (req, res) => {
     // 1) Traer TODAS las recurrencias activas del paciente
     const recurrences = await RecurringAppointment.findAll({
       where: { patientId: id, active: true },
-      include: [{ model: Appointment, as: 'baseAppointment' }],
       order: [['createdAt', 'DESC']],
     });
+    const patientRow = await Patient.findByPk(id, { attributes: ['id', 'sessionCost'] });
 
     if (!recurrences.length) {
       return sendError(res, 404, 'No hay configuración recurrente activa para este paciente');
@@ -367,10 +383,10 @@ const getPatientRecurringScheduleAdmin = async (req, res) => {
     );
 
     // Helper: calcula la cita de referencia para una recurrencia dada
+    // Próxima sesión real (scheduled futura); si no hay, la PROYECCIÓN desde la plantilla
+    // de la recurrencia con el mismo planificador que usa el CRON (así el admin ve lo
+    // mismo que se va a generar). La cita base no se usa.
     const computeRefFor = async (recurrence) => {
-      const baseAppointment = recurrence.baseAppointment;
-      if (!baseAppointment) return null;
-
       const nextScheduled = await Appointment.findOne({
         where: {
           recurringAppointmentId: recurrence.id,
@@ -390,95 +406,57 @@ const getPatientRecurringScheduleAdmin = async (req, res) => {
         ],
       });
 
-      const isBaseFutureAndScheduled =
-        baseAppointment &&
-        baseAppointment.active &&
-        baseAppointment.status === 'scheduled' &&
-        (
-          String(baseAppointment.date) > todayStr ||
-          (
-            String(baseAppointment.date) === todayStr &&
-            String(baseAppointment.startTime ?? '00:00') >= nowTime
-          )
-        );
-
       let ref = null;
 
-      if (isBaseFutureAndScheduled && nextScheduled) {
-        const baseKey = `${baseAppointment.date} ${baseAppointment.startTime ?? '00:00'}`;
-        const nextKey = `${nextScheduled.date} ${nextScheduled.startTime ?? '00:00'}`;
-        ref = baseKey <= nextKey ? baseAppointment : nextScheduled;
-      } else if (isBaseFutureAndScheduled) {
-        ref = baseAppointment;
-      } else if (nextScheduled) {
-        ref = nextScheduled;
+      if (nextScheduled) {
+        ref = {
+          date: normalizeYmd(nextScheduled.date),
+          startTime: nextScheduled.startTime,
+          endTime: nextScheduled.endTime,
+          sessionCost: nextScheduled.sessionCost,
+        };
       } else {
-        // Sin cita futura programada: NO usar la cita base si quedó en el pasado / completada,
-        // porque el admin ve "Próxima fecha" como la última sesión ya hecha (QA).
-        const anchorAppt =
-          (await Appointment.findOne({
-            where: {
-              recurringAppointmentId: recurrence.id,
-              active: true,
-              status: 'completed',
-              attended: true,
-            },
-            order: [
-              ['date', 'DESC'],
-              ['startTime', 'DESC'],
-            ],
-          })) ||
-          (await Appointment.findOne({
-            where: {
-              recurringAppointmentId: recurrence.id,
-              active: true,
-              status: 'completed',
-            },
-            order: [
-              ['date', 'DESC'],
-              ['startTime', 'DESC'],
-            ],
-          }));
+        const template = await resolveRecurrenceTemplate(recurrence, { today: todayStr });
+        if (!template) return null;
 
-        const tmpl = anchorAppt || baseAppointment;
-        const freq = recurrence.frequency;
+        const { coverWindowDays } = getFrequencyRule(recurrence.frequency);
+        const existingRows = await Appointment.findAll({
+          where: {
+            recurringAppointmentId: recurrence.id,
+            date: { [Op.gte]: addDays(todayStr, -(coverWindowDays + 1)) },
+          },
+          attributes: ['id', 'date', 'startTime', 'status', 'active'],
+        });
+        const plan = planRecurrenceSlots({
+          frequency: recurrence.frequency,
+          anchorDate: template.anchorDate,
+          startTime: template.startTime,
+          endTime: template.endTime,
+          existingRows,
+          vacations: approvedVacations,
+          today: todayStr,
+          nowTime,
+          targetFutureCount: 1,
+        });
+        const first = plan.decisions.find((d) =>
+          ['create', 'live', 'covered'].includes(d.decision)
+        );
+        if (!first) return null;
 
-        if (tmpl && freq) {
-          let cand = toYmd(tmpl.date);
-          const startHHMM = tmpl.startTime || '00:00';
-          let guard = 0;
-          while (
-            cand < todayStr ||
-            (cand === todayStr &&
-              String(startHHMM).padStart(5, '0') < String(nowTime).padStart(5, '0')) ||
-            approvedVacations.some(
-              (v) => String(v.startDate) <= cand && String(v.endDate) >= cand
-            )
-          ) {
-            cand = calculateNextDate(cand, freq);
-            guard += 1;
-            if (guard > 400) break;
-          }
-
-          ref = {
-            date: cand,
-            startTime: tmpl.startTime,
-            endTime: tmpl.endTime,
-            sessionCost: tmpl.sessionCost,
-          };
-        } else {
-          ref = baseAppointment || null;
-        }
+        const lastKnown = await resolveLastKnownSessionCost(recurrence.id);
+        ref = {
+          date: first.date,
+          startTime: template.startTime,
+          endTime: template.endTime,
+          sessionCost: patientRow?.sessionCost ?? lastKnown.sessionCost,
+        };
       }
-
-      if (!ref) return null;
 
       const durationMinutesRaw = toMinutes(ref.endTime) - toMinutes(ref.startTime);
       const durationMinutes =
         durationMinutesRaw === 30 || durationMinutesRaw === 60 ? durationMinutesRaw : 60;
 
-      const sessionCost =
-        ref.sessionCost != null ? Number(ref.sessionCost) : baseAppointment.sessionCost ?? 0;
+      const sessionCost = ref.sessionCost != null ? Number(ref.sessionCost) : 0;
 
       return {
         recurringId: recurrence.id,
@@ -511,7 +489,7 @@ const getPatientRecurringScheduleAdmin = async (req, res) => {
 
     // 3) Fallback: recurrencia simple (comportamiento anterior)
     const recurrence = simpleRecurrences[0];
-    if (!recurrence || !recurrence.baseAppointment) {
+    if (!recurrence) {
       return sendError(res, 404, 'No hay configuración recurrente activa para este paciente');
     }
 
@@ -752,6 +730,9 @@ const createPatientRecurringScheduleAdmin = async (req, res) => {
               professionalId: patient.professionalId,
               baseAppointmentId: baseAppointment.id,
               frequency: 'twice_weekly',
+              anchorDate: nextDate,
+              startTime,
+              endTime,
               active: true,
             },
             { transaction: t }
@@ -935,6 +916,9 @@ const createPatientRecurringScheduleAdmin = async (req, res) => {
           professionalId: patient.professionalId,
           baseAppointmentId: baseAppointment.id,
           frequency,
+          anchorDate: nextDate,
+          startTime,
+          endTime,
           active: true,
         },
         { transaction: t }
@@ -1001,15 +985,9 @@ const createPatientRecurringScheduleAdmin = async (req, res) => {
  */
 const updateRecurringAppointmentGroupAdmin = async (req, res) => {
   const { groupId } = req.params;
-  const { entries, active } = req.body;
+  const { entries, active, allowSamePeriod } = req.body;
 
   const todayStr = getArgentinaCivilDateString();
-  const nowTime = getArgentinaTimeHHMM();
-
-  const toMinutes = (hhmm) => {
-    const [h, m] = String(hhmm || '').split(':').map((x) => parseInt(x, 10));
-    return (isNaN(h) ? 0 : h) * 60 + (isNaN(m) ? 0 : m);
-  };
 
   if (!groupId) {
     return sendError(res, 400, 'groupId es obligatorio');
@@ -1038,7 +1016,6 @@ const updateRecurringAppointmentGroupAdmin = async (req, res) => {
   try {
     const recurrences = await RecurringAppointment.findAll({
       where: { groupId, active: true },
-      include: [{ model: Appointment, as: 'baseAppointment' }],
       transaction: t,
       lock: t.LOCK.UPDATE,
     });
@@ -1097,7 +1074,7 @@ const updateRecurringAppointmentGroupAdmin = async (req, res) => {
       }
 
       const recurrence = recurrenceById.get(String(recurringId));
-      if (!recurrence || !recurrence.baseAppointment) {
+      if (!recurrence) {
         await t.rollback();
         return sendError(
           res,
@@ -1106,137 +1083,19 @@ const updateRecurringAppointmentGroupAdmin = async (req, res) => {
         );
       }
 
-      const baseAppointment = recurrence.baseAppointment;
-
-      let nextScheduled = await Appointment.findOne({
-        where: {
-          recurringAppointmentId: recurrence.id,
-          status: 'scheduled',
-          active: true,
-          [Op.or]: [
-            { date: { [Op.gt]: todayStr } },
-            {
-              date: todayStr,
-              startTime: { [Op.gte]: nowTime },
-            },
-          ],
-        },
-        order: [
-          ['date', 'ASC'],
-          ['startTime', 'ASC'],
-        ],
+      // Misma lógica que la edición simple: mueve las citas futuras a la nueva serie,
+      // actualiza la plantilla y nunca deja filas canceladas ocupando slots.
+      await applyAdminRecurringScheduleUpdate({
         transaction: t,
-        lock: t.LOCK.UPDATE,
+        recurrenceId: recurrence.id,
+        frequency: 'twice_weekly',
+        nextDate,
+        startTime,
+        duration,
+        sessionCost,
+        allowSamePeriod: allowSamePeriod === true,
+        syncPatient: false,
       });
-
-      let usedFallback = false;
-      if (!nextScheduled) {
-        nextScheduled = baseAppointment;
-        if (!nextScheduled) {
-          await t.rollback();
-          return sendError(
-            res,
-            404,
-            'No hay cita base para rearmar esta recurrencia'
-          );
-        }
-        usedFallback = true;
-        if (!recurrence.active) {
-          recurrence.active = true;
-          await recurrence.save({ transaction: t });
-        }
-      }
-
-      const oldAnchorDate = nextScheduled.date;
-
-      let endTime;
-      try {
-        ({ endTime } = computeEndTimeFromStartAndDuration(startTime, duration));
-      } catch (err) {
-        await t.rollback();
-        return sendError(
-          res,
-          400,
-          err.message || 'endTime inválido para la duración indicada'
-        );
-      }
-
-      const sameDay = await Appointment.findAll({
-        where: {
-          id: { [Op.ne]: nextScheduled.id },
-          active: true,
-          professionalId: nextScheduled.professionalId,
-          date: nextDate,
-          status: { [Op.eq]: 'scheduled' },
-          recurringAppointmentId: { [Op.ne]: recurrence.id },
-        },
-        attributes: ['id', 'startTime', 'endTime'],
-        transaction: t,
-        lock: t.LOCK.UPDATE,
-      });
-
-      const newStart = toMinutes(startTime);
-      const newEnd = toMinutes(endTime);
-      const overlaps = sameDay.some((a) => {
-        const s = toMinutes(a.startTime);
-        const e = toMinutes(a.endTime);
-        return newStart < e && s < newEnd;
-      });
-
-      if (overlaps) {
-        await t.rollback();
-        return sendError(res, 409, 'El horario seleccionado no está disponible');
-      }
-
-      const anchorUpdate = usedFallback
-        ? {
-            date: nextDate,
-            startTime,
-            endTime,
-            sessionCost,
-            status: 'scheduled',
-            active: true,
-            recurringAppointmentId: recurrence.id,
-            patientName: groupPatient.name,
-          }
-        : { date: nextDate, startTime, endTime, sessionCost };
-
-      await nextScheduled.update(anchorUpdate, { transaction: t });
-
-      if (
-        !usedFallback &&
-        baseAppointmentIsFutureScheduledTemplate(baseAppointment, todayStr)
-      ) {
-        await baseAppointment.update(
-          { startTime, endTime, sessionCost },
-          { transaction: t }
-        );
-      }
-
-    // Si `nextDate` es anterior a `oldAnchorDate`, cancelar también desde `nextDate`
-    // para evitar que queden citas "próximas" viejas.
-    // (Comparación válida para YYYY-MM-DD como strings).
-    const cancelFromDate = usedFallback
-      ? nextDate
-      : nextDate < oldAnchorDate
-        ? nextDate
-        : oldAnchorDate;
-
-      await Appointment.update(
-        { status: 'cancelled' },
-        {
-          where: {
-            recurringAppointmentId: recurrence.id,
-            active: true,
-            status: 'scheduled',
-            id: { [Op.ne]: nextScheduled.id },
-            date: { [Op.gte]: cancelFromDate },
-          },
-          transaction: t,
-          validate: false,
-          hooks: false,
-        }
-      );
     }
 
     if (groupPatient.sessionFrequency !== 'twice_weekly') {
@@ -1251,6 +1110,9 @@ const updateRecurringAppointmentGroupAdmin = async (req, res) => {
     return sendSuccess(res, { groupId }, 'Recurrencias del grupo actualizadas correctamente');
   } catch (error) {
     await t.rollback();
+    if (error instanceof ScheduleApplyError) {
+      return sendError(res, error.status, error.message, error.details);
+    }
     logger.error(
       '[updateRecurringAppointmentGroupAdmin] Error al actualizar recurrencias del grupo:',
       error

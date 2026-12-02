@@ -26,6 +26,12 @@ const RECURRING_GENERATION_CRON =
   process.env.RECURRING_GENERATION_CRON || '*/15 * * * *';
 const MAX_RECURRING_ATTEMPTS =
   Number.parseInt(process.env.RECURRING_MAX_ATTEMPTS || '10', 10) || 10;
+/**
+ * Permite pausar SOLO la generación de citas recurrentes (p. ej. durante el saneamiento
+ * de datos) sin frenar el auto-complete. Cualquier valor distinto de 'false' la deja activa.
+ */
+const RECURRING_GENERATION_ENABLED =
+  String(process.env.RECURRING_GENERATION_ENABLED ?? 'true').toLowerCase() !== 'false';
 
 let recurringGenerationRunning = false;
 
@@ -337,7 +343,11 @@ cron.schedule(
   { timezone: AR_TIMEZONE }
 );
 
-cron.schedule(
+if (!RECURRING_GENERATION_ENABLED) {
+  logger.warn(
+    '[RecurringCron] Generación de citas recurrentes DESHABILITADA (RECURRING_GENERATION_ENABLED=false). El auto-complete sigue activo.'
+  );
+} else cron.schedule(
   RECURRING_GENERATION_CRON,
   async () => {
   const startedAt = Date.now();
@@ -361,7 +371,7 @@ cron.schedule(
     await sequelize.query('SELECT 1');
     logger.info('[RecurringCron] Starting recurring appointment generation');
     const result = await generateRecurringAppointments({
-      maxAttemptsPerRecurrence: MAX_RECURRING_ATTEMPTS,
+      maxSlotsPerRecurrence: MAX_RECURRING_ATTEMPTS,
     });
 
     logger.info(

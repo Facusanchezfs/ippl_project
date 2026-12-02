@@ -32,6 +32,50 @@ export interface GroupScheduleResponse {
 
 export type PatientRecurringSchedule = SingleScheduleResponse | GroupScheduleResponse | null;
 
+/** Código del 409 que devuelve el backend cuando la nueva fecha cae en el mismo período que otra sesión. */
+export const SAME_PERIOD_SESSION = 'SAME_PERIOD_SESSION';
+
+export interface SamePeriodConflict {
+  code: typeof SAME_PERIOD_SESSION;
+  message: string;
+  conflictDate: string;
+  conflictStartTime: string | null;
+  conflictStatus: string;
+  requestedNextDate: string;
+  suggestedNextDate: string;
+}
+
+/** Devuelve los datos del conflicto si el error es un 409 SAME_PERIOD_SESSION; si no, null. */
+export function getSamePeriodConflict(error: unknown): SamePeriodConflict | null {
+  const response = (error as {
+    response?: { status?: number; data?: { error?: string; details?: Record<string, unknown> } };
+  })?.response;
+  const details = response?.data?.details;
+  if (response?.status !== 409 || !details || details.code !== SAME_PERIOD_SESSION) {
+    return null;
+  }
+  return {
+    code: SAME_PERIOD_SESSION,
+    message: response.data?.error || 'Ya hay una sesión en el mismo período.',
+    conflictDate: String(details.conflictDate ?? ''),
+    conflictStartTime: details.conflictStartTime ? String(details.conflictStartTime) : null,
+    conflictStatus: String(details.conflictStatus ?? ''),
+    requestedNextDate: String(details.requestedNextDate ?? ''),
+    suggestedNextDate: String(details.suggestedNextDate ?? ''),
+  };
+}
+
+/** 'YYYY-MM-DD' → 'DD/MM/YYYY' (sin pasar por Date, para no correr la fecha por zona horaria). */
+export function formatYmdEs(ymd: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(ymd || '');
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : ymd;
+}
+
+/** Fecha civil de Argentina (YYYY-MM-DD), igual que el backend. */
+export function getArgentinaTodayYmd(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+}
+
 class RecurringAppointmentsService {
   async createRecurringAppointment(data: CreateRecurringAppointmentDTO) {
     try {
@@ -51,6 +95,7 @@ class RecurringAppointmentsService {
       startTime: string;
       duration: 30 | 60;
       sessionCost: number;
+      allowSamePeriod?: boolean;
     }
   ) {
     try {
@@ -73,6 +118,7 @@ class RecurringAppointmentsService {
         sessionCost: number;
       }>;
       active?: boolean;
+      allowSamePeriod?: boolean;
     }
   ) {
     try {
@@ -108,6 +154,7 @@ class RecurringAppointmentsService {
       startTime: string;
       duration: 30 | 60;
       sessionCost: number;
+      allowSamePeriod?: boolean;
     }
   ) {
     try {
