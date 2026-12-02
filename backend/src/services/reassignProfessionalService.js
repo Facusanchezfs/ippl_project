@@ -6,6 +6,10 @@ const { Appointment, RecurringAppointment } = require('../../models');
 const logger = require('../utils/logger');
 const { getArgentinaCivilDateString } = require('../utils/civilDateUtils');
 const { toYmd } = require('./recurringGenerationService');
+const {
+  resolveRecurrenceTemplate,
+  resolveLastKnownSessionCost,
+} = require('./recurrenceTemplateService');
 
 /** YYYY-MM-DD -> Date local (sin corrimiento por timezone). */
 function ymdToLocalDate(ymd) {
@@ -63,12 +67,12 @@ async function reassignPatientProfessional({
   // 1) Capturar recurrencias activas del paciente con su cita base.
   const activeRecurrences = await RecurringAppointment.findAll({
     where: { patientId, active: true },
-    include: [{ model: Appointment, as: 'baseAppointment', required: false }],
     transaction: t,
   });
 
   // Para cada recurrencia, derivar el slot vigente: próxima cita futura scheduled
-  // (refleja horario/costo actuales) o, en su defecto, la cita base.
+  // (refleja horario/costo actuales) o, en su defecto, la plantilla de la recurrencia
+  // (anchorDate/startTime/endTime). La cita base ya no se usa como plantilla.
   const slots = [];
   for (const rec of activeRecurrences) {
     const nextFuture = await Appointment.findOne({
@@ -85,7 +89,19 @@ async function reassignPatientProfessional({
       transaction: t,
     });
 
-    const slotSource = nextFuture || rec.baseAppointment;
+    let slotSource = nextFuture;
+    if (!slotSource) {
+      const template = await resolveRecurrenceTemplate(rec, { today: todayStr, transaction: t });
+      slotSource = template
+        ? {
+            date: template.anchorDate,
+            startTime: template.startTime,
+            endTime: template.endTime,
+            sessionCost: (await resolveLastKnownSessionCost(rec.id, { transaction: t }))
+              .sessionCost,
+          }
+        : null;
+    }
     if (!slotSource || !slotSource.startTime || !slotSource.endTime) {
       logger.warn(
         `[ReassignProfessional] Recurrencia ${rec.id} (paciente ${patientId}) sin slot válido; se desactiva sin re-crear.`
@@ -189,6 +205,9 @@ async function reassignPatientProfessional({
         professionalId: newProfessionalId,
         baseAppointmentId: baseAppointment.id,
         frequency: slot.frequency,
+        anchorDate,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
         active: true,
       },
       { transaction: t }

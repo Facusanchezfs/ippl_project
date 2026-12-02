@@ -245,12 +245,13 @@ router.post(
 
           await applyAdminRecurringScheduleUpdate({
             transaction: t,
-            recurrenceId,
+            recurrenceId: recurringId,
             frequency,
             nextDate,
             startTime,
             duration: duration === 30 || duration === 60 ? duration : Number(duration),
             sessionCost: Number(sessionCost),
+            allowSamePeriod: schedule.allowSamePeriod === true,
           });
         } else if (recurrenceAlreadyApplied !== true) {
           // Aprobación sin agenda: solo dejamos registrada la nueva frecuencia
@@ -298,7 +299,7 @@ router.post(
       return sendSuccess(res, toFrequencyRequestDTO(snapshot), 'Solicitud aprobada exitosamente');
     } catch (error) {
       if (error instanceof ScheduleApplyError) {
-        return sendError(res, error.status, error.message);
+        return sendError(res, error.status, error.message, error.details);
       }
       const status = error.status || 500;
       if (status !== 500) {

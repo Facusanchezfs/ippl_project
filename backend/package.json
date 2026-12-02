@@ -22,7 +22,10 @@
 		"db:purge-appointments-before-week": "node src/scripts/purgeAppointmentsBeforeCurrentWeek.js",
 		"db:purge-appointments-before-week:apply": "node src/scripts/purgeAppointmentsBeforeCurrentWeek.js --apply",
 		"db:reconcile-professional-saldos": "node src/scripts/reconcileProfessionalSaldos.js",
-		"db:reconcile-professional-saldos:apply": "node src/scripts/reconcileProfessionalSaldos.js --apply"
+		"db:reconcile-professional-saldos:apply": "node src/scripts/reconcileProfessionalSaldos.js --apply",
+		"recurring:generate:dry": "node src/scripts/recurringGenerate.js",
+		"recurring:generate:apply": "node src/scripts/recurringGenerate.js --apply",
+		"test": "node --test \"src/**/__tests__/*.test.js\""
 	},
 	"keywords": [],
 	"author": "",
