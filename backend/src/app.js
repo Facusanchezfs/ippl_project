@@ -44,7 +44,7 @@ app.use(helmet({
 			scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
 			styleSrc: ["'self'", "'unsafe-inline'"],
 			imgSrc: ["'self'", "data:", "blob:", "*"],
-			mediaSrc: ["'self'", "blob:", "https://ippl.com.ar", "https://www.ippl.com.ar"],
+			mediaSrc: ["'self'", "blob:", "https://ippl.com.ar", "https://www.ippl.com.ar", "http://45.227.162.189:5000"], // TEMP: acceso por IP sin HTTPS
 			fontSrc: ["'self'", "data:"],
 			connectSrc: ["*"],
 			frameSrc: ["'self'", "https://www.google.com", "https://www.youtube.com"],
@@ -52,7 +52,7 @@ app.use(helmet({
 			baseUri: ["'self'"],
 			formAction: ["'self'"],
 			frameAncestors: ["'none'"],
-			upgradeInsecureRequests: [],
+			upgradeInsecureRequests: null, // TEMP: acceso por IP sin HTTPS (original: [])
 		},
 	} : {
 		directives: {
@@ -71,12 +71,11 @@ app.use(helmet({
 			upgradeInsecureRequests: null,
 		},
 	},
-	strictTransportSecurity: isProduction ? {
-		maxAge: 31536000,
-		includeSubDomains: true,
-		preload: true
-	} : false,
-	crossOriginOpenerPolicy: isProduction ? { policy: "same-origin" } : false,
+	// TEMP: acceso por IP sin HTTPS. Original:
+	// strictTransportSecurity: isProduction ? { maxAge: 31536000, includeSubDomains: true, preload: true } : false,
+	// crossOriginOpenerPolicy: isProduction ? { policy: "same-origin" } : false,
+	strictTransportSecurity: false,
+	crossOriginOpenerPolicy: false,
 	crossOriginResourcePolicy: false,
 	noSniff: true,
 	frameguard: {
@@ -90,7 +89,8 @@ app.use(express.static(path.join(__dirname, '../../public')));
 
 const allowedOrigins = [
 	'http://localhost:5173',
-	'https://www.ippl.com.ar'
+	'https://www.ippl.com.ar',
+	'http://45.227.162.189:5000' // TEMP: acceso por IP sin HTTPS
 ];
 
 app.use(cors({
